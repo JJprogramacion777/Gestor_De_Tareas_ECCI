@@ -1,0 +1,252 @@
+// Modelo de datos del Gestor de Tareas Docentes ECCI.
+// Ver docs/permisos.md para las reglas de quién puede ver, asignar y aprobar.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Rol institucional del usuario.
+enum Role {
+  ADMIN      // Administrador del sistema: gestiona usuarios y accesos (no tareas)
+  DIRECTOR   // Director de programa (gestor)
+  ASISTENTE  // Asistente de la dirección
+  ESCUELA    // Escuela / decanatura y sus asistentes
+  PROFESOR
+}
+
+/// Tipología de vinculación del profesor.
+enum Typology {
+  TIEMPO_COMPLETO
+  MEDIO_TIEMPO
+  CATEDRA
+}
+
+enum AreaKind {
+  FUNCION    // Función sustantiva: Currículo, Investigación, Proyección social
+  DIMENSION  // Dimensión: Bienestar, Internacionalización del currículo
+}
+
+/// Origen / alcance de la tarea.
+enum TaskScope {
+  INSTITUCIONAL // Desde la dirección o la escuela
+  AREA          // Desde una función sustantiva o dimensión
+  PERSONAL      // Tarea propia del profesor, solo él la ve
+}
+
+enum Publication {
+  PROPUESTA  // Propuesta por un profesor, espera que la dirección la lance
+  PUBLICADA
+}
+
+enum Priority {
+  BAJA
+  MEDIA
+  ALTA
+  URGENTE
+}
+
+/// Estado de la tarea para cada profesor asignado.
+enum AssignmentStatus {
+  NO_REALIZADA
+  EN_PROGRESO
+  REALIZADA  // Entregada; si la tarea requiere aprobación queda en revisión
+  APROBADA
+  DEVUELTA
+}
+
+enum EventType {
+  CREADA
+  PUBLICADA
+  EDITADA
+  FECHA_CAMBIADA
+  ESTADO_CAMBIADO
+  APROBADA
+  DEVUELTA
+  ASIGNADA
+}
+
+model Program {
+  id    String @id @default(cuid())
+  name  String @unique
+  users User[]
+  areas Area[]
+  tasks Task[]
+}
+
+model User {
+  id        String    @id @default(cuid())
+  name      String
+  email     String    @unique
+  image     String?
+  role      Role      @default(PROFESOR)
+  typology  Typology?
+  active    Boolean   @default(true)
+  programId String
+  program   Program   @relation(fields: [programId], references: [id])
+  createdAt DateTime  @default(now())
+  lastLoginAt DateTime?
+
+  memberships   AreaMembership[]
+  notes         Note[]
+  notifications Notification[]
+  createdTasks  Task[]           @relation("TaskCreator")
+  assignments   TaskAssignment[] @relation("Assignee")
+  reviews       TaskAssignment[] @relation("Reviewer")
+  events        TaskEvent[]
+}
+
+/// Función sustantiva o dimensión.
+model Area {
+  id          String           @id @default(cuid())
+  name        String
+  kind        AreaKind
+  programId   String
+  program     Program          @relation(fields: [programId], references: [id])
+  memberships AreaMembership[]
+  tasks       Task[]
+
+  @@unique([programId, name])
+}
+
+model AreaMembership {
+  userId   String
+  areaId   String
+  isLeader Boolean @default(false)
+  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  area     Area    @relation(fields: [areaId], references: [id], onDelete: Cascade)
+
+  @@id([userId, areaId])
+}
+
+model Task {
+  id               String      @id @default(cuid())
+  title            String
+  description      String      @default("")
+  priority         Priority    @default(MEDIA)
+  dueDate          DateTime?
+  scope            TaskScope
+  publication      Publication @default(PUBLICADA)
+  /// Solo para tareas de AREA: visible únicamente para los miembros del área (y la dirección).
+  isPrivate        Boolean     @default(false)
+  requiresApproval Boolean     @default(true)
+  /// Enlace a una carpeta o documento de Drive con material de la tarea.
+  resourceUrl      String?
+  areaId           String?
+  area             Area?       @relation(fields: [areaId], references: [id])
+  programId        String
+  program          Program     @relation(fields: [programId], references: [id])
+  createdById      String
+  createdBy        User        @relation("TaskCreator", fields: [createdById], references: [id])
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  assignments TaskAssignment[]
+  events      TaskEvent[]
+
+  @@index([programId, scope])
+  @@index([areaId])
+}
+
+model TaskAssignment {
+  id            String           @id @default(cuid())
+  taskId        String
+  task          Task             @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User             @relation("Assignee", fields: [userId], references: [id])
+  status        AssignmentStatus @default(NO_REALIZADA)
+  /// Enlace de evidencia (p. ej. archivo en Google Drive).
+  evidenceUrl   String?
+  note          String?
+  reviewComment String?
+  reviewedById  String?
+  reviewedBy    User?            @relation("Reviewer", fields: [reviewedById], references: [id])
+  reviewedAt    DateTime?
+  completedAt   DateTime?
+  updatedAt     DateTime         @updatedAt
+
+  @@unique([taskId, userId])
+  @@index([userId, status])
+}
+
+/// Historial de cambios (trazabilidad de fechas, estados y aprobaciones).
+model TaskEvent {
+  id        String    @id @default(cuid())
+  taskId    String
+  task      Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId   String
+  actor     User      @relation(fields: [actorId], references: [id])
+  type      EventType
+  detail    String    @default("")
+  createdAt DateTime  @default(now())
+
+  @@index([taskId, createdAt])
+}
+
+// ---------------------------------------------------------------- Bloc de notas personal
+
+enum NoteColor {
+  AMARILLO
+  AZUL
+  ROJO
+  VERDE
+  GRIS
+}
+
+/// Nota o tarea personal. Solo la ve su autor.
+model Note {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title         String
+  content       String    @default("")
+  color         NoteColor @default(AMARILLO)
+  pinned        Boolean   @default(false)
+  /// Si es una tarea (con casilla de completado) o una nota simple.
+  isTask        Boolean   @default(false)
+  done          Boolean   @default(false)
+  /// Fecha y hora límite o del evento.
+  dueAt         DateTime?
+  /// Minutos antes de dueAt para avisar en la campana (null = sin recordatorio).
+  remindMinutes Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, done])
+  @@index([userId, dueAt])
+}
+
+// ---------------------------------------------------------------- Notificaciones (campana)
+
+enum NotificationType {
+  RECORDATORIO_NOTA
+  NOTA_VENCIDA
+  TAREA_PROXIMA
+  TAREA_VENCIDA
+  TAREA_ASIGNADA
+  TAREA_APROBADA
+  TAREA_DEVUELTA
+  ENTREGA_RECIBIDA
+  PRIMER_INGRESO
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  body      String           @default("")
+  href      String?
+  /// Evita duplicados: el mismo aviso no se crea dos veces para el mismo usuario.
+  key       String
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@unique([userId, key])
+  @@index([userId, readAt, createdAt])
+}

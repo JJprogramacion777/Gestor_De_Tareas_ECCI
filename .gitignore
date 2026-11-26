@@ -1,0 +1,19 @@
+# Secretos y configuración local
+.env
+.env.*
+!.env.example
+client_secret*.json
+
+# Dependencias y compilados
+node_modules/
+.next/
+*.tsbuildinfo
+
+# Documentos de Office (el anteproyecto no forma parte del código)
+*.docx
+~$*
+
+# Configuración local de herramientas
+.claude/
+.DS_Store
+Thumbs.db
